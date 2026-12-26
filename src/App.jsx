@@ -1,42 +1,81 @@
 import{useEffect,useMemo,useState}from'react';import{supabase}from'./supabase';import{matches}from'./matching';import{PackageSearch,Search,Plus,LogOut,MapPin,CalendarDays,MessageCircle,Sparkles,ShieldCheck,ImagePlus}from'lucide-react';
 const cats=['Electronics','ID Card','Wallet','Keys','Books','Clothing','Accessories','Other'],ok=e=>/^[^@]+@bmsce\.ac\.in$/i.test(e||''),date=d=>d?new Date(d).toLocaleDateString():'Date not provided';
-export default function App(){const[sess,S]=useState(null),[ready,R]=useState(false),[mode,M]=useState('signin'),[email,E]=useState(''),[pass,P]=useState(''),[name,N]=useState(''),[note,Q]=useState(''),[items,I]=useState([]),[page,V]=useState('home'),[term,T]=useState(''),[kind,K]=useState('all'),[type,Y]=useState('lost'),[form,F]=useState({title:'',category:'Electronics',item_date:'',location:'',description:''}),[photo,H]=useState(null),[busy,B]=useState(false),[active,A]=useState(null),[msgs,G]=useState([]),[msg,Z]=useState('');
+export default function App(){const[sess,S]=useState(null),[ready,R]=useState(false),[mode,M]=useState('signin'),[email,E]=useState(''),[pass,P]=useState(''),[name,N]=useState(''),[note,Q]=useState(''),[items,I]=useState([]),[page,V]=useState('home'),[term,T]=useState(''),[kind,K]=useState('all'),[type,Y]=useState('lost'),[form,F]=useState({title:'',category:'Electronics',item_date:'',location:'',description:''}),[photo,H]=useState(null),[busy,B]=useState(false),[active,A]=useState(null),[msgs,G]=useState([]),[msg,Z]=useState(''),[threads,ST]=useState([]);
 useEffect(()=>{if(!supabase){R(true);return}supabase.auth.getSession().then(({data})=>{S(data.session);R(true)});const{data:{subscription}}=supabase.auth.onAuthStateChange((_,s)=>S(s));return()=>subscription.unsubscribe()},[]);
-useEffect(()=>{if(sess)load()},[sess]);async function load(){const{data,error}=await supabase.from('items').select('*').order('created_at',{ascending:false});if(error)Q(error.message);else I(data||[])}
+useEffect(()=>{if(sess)load()},[sess]);useEffect(()=>{if(sess&&page==='inbox')loadThreads()},[sess,page]);async function load(){const{data,error}=await supabase.from('items').select('*').order('created_at',{ascending:false});if(error)Q(error.message);else I(data||[])}
 async function auth(e){e.preventDefault();Q('');if(!ok(email))return Q('Use your @bmsce.ac.in email address.');B(true);const r=mode==='signup'?await supabase.auth.signUp({email,password:pass,options:{data:{full_name:name},emailRedirectTo:location.origin}}):await supabase.auth.signInWithPassword({email,password:pass});B(false);if(r.error)Q(r.error.message);else if(mode==='signup')Q('Check your BMSCE inbox to confirm your email, then sign in.')}
 async function publish(e){e.preventDefault();B(true);let image_url=null;if(photo){const path=`${sess.user.id}/${Date.now()}-${photo.name}`;const r=await supabase.storage.from('item-photos').upload(path,photo);if(r.error){B(false);return Q(r.error.message)}image_url=supabase.storage.from('item-photos').getPublicUrl(path).data.publicUrl}const{error}=await supabase.from('items').insert({...form,item_type:type,user_id:sess.user.id,image_url});B(false);if(error)Q(error.message);else{Q('Report published for the BMSCE community.');F({title:'',category:'Electronics',item_date:'',location:'',description:''});H(null);await load();V('feed')}}
-async function contact(x){
-  A(x);
-  V('inbox');
-  const {data,error}=await supabase.from('messages')
-    .select('*')
-    .or(`and(sender_id.eq.${sess.user.id},recipient_id.eq.${x.user_id}),and(sender_id.eq.${x.user_id},recipient_id.eq.${sess.user.id})`)
-    .eq('item_id',x.id)
+async function loadThreads(){
+  const uid=sess.user.id;
+  const {data:all,error}=await supabase.from('messages').select('*')
+    .or(`sender_id.eq.${uid},recipient_id.eq.${uid}`)
+    .order('created_at',{ascending:false});
+  if(error){Q(error.message);return}
+  const rows=all||[];
+  if(!rows.length){ST([]);return}
+  const itemIds=[...new Set(rows.map(m=>m.item_id).filter(Boolean))];
+  const {data:itemRows}=itemIds.length
+    ?await supabase.from('items').select('id,title,user_id').in('id',itemIds)
+    :{data:[]};
+  const itemMap=new Map((itemRows||[]).map(x=>[x.id,x]));
+  const grouped=new Map();
+  rows.forEach(m=>{
+    const otherId=m.sender_id===uid?m.recipient_id:m.sender_id;
+    const key=`${m.item_id}:${otherId}`;
+    const item=itemMap.get(m.item_id);
+    if(!grouped.has(key)){
+      grouped.set(key,{
+        item_id:m.item_id,
+        title:item?.title||'Item conversation',
+        owner_id:item?.user_id||null,
+        other_user_id:otherId,
+        other_name:m.sender_id===uid?'Other student':(m.sender_name||'Other student'),
+        last_message:m.body,
+        created_at:m.created_at
+      });
+    }else if(m.sender_id!==uid&&m.sender_name){
+      grouped.get(key).other_name=m.sender_name;
+    }
+  });
+  ST([...grouped.values()]);
+}
+async function loadConversation(target){
+  const otherId=target.other_user_id;
+  const {data,error}=await supabase.from('messages').select('*')
+    .or(`and(sender_id.eq.${sess.user.id},recipient_id.eq.${otherId}),and(sender_id.eq.${otherId},recipient_id.eq.${sess.user.id})`)
+    .eq('item_id',target.id)
     .order('created_at');
-
-  if(error) Q(error.message);
+  if(error)Q(error.message);
   else G(data||[]);
 }
-
+async function contact(x){
+  const target={...x,other_user_id:x.user_id};
+  A(target);
+  V('inbox');
+  await loadConversation(target);
+}
+async function openThread(t){
+  const target={id:t.item_id,title:t.title,user_id:t.owner_id,other_user_id:t.other_user_id,other_name:t.other_name};
+  A(target);
+  await loadConversation(target);
+}
 async function send(e){
   e.preventDefault();
-  if(!msg.trim()||!active)return;
-
+  if(!msg.trim()||!active||!active.other_user_id)return;
   const senderName=sess.user.user_metadata?.full_name||
     sess.user.email?.split('@')[0]||'Student';
-
   const {error}=await supabase.from('messages').insert({
     sender_id:sess.user.id,
-    recipient_id:active.user_id,
+    recipient_id:active.other_user_id,
     item_id:active.id,
     sender_name:senderName,
     body:msg.trim()
   });
-
-  if(error) Q(error.message);
-  else {
+  if(error)Q(error.message);
+  else{
     Z('');
-    contact(active);
+    await loadConversation(active);
+    await loadThreads();
   }
 }
 async function status(x){const st=x.status==='returned'?'open':'returned';const{error}=await supabase.from('items').update({status:st}).eq('id',x.id);if(error)Q(error.message);else{await load();A({...x,status:st})}}
@@ -50,22 +89,35 @@ return <div><header><b onClick={()=>V('home')}>▣ SmartFind <small>BMSCE</small
 {page==='inbox'&&<>
   <label>PRIVATE MESSAGES</label>
   <h1>Inbox</h1>
-  <section className="report">
-    <h3>{active?`Item: ${active.title}`:'Select Contact on an item to start a conversation.'}</h3>
-
-    {msgs.map((m,i)=><div className="bubble" key={m.id||i}>
-      <b>{m.sender_id===sess.user.id?'You':m.sender_name||'Other student'}</b>
-      <p>{m.body}</p>
-      <small>{new Date(m.created_at).toLocaleString()}</small>
-    </div>)}
-
-    {active&&active.user_id!==sess.user.id&&
+  {!active?
+    <section className="report" style={{maxWidth:'850px',width:'100%'}}>
+      <h3>Your conversations</h3>
+      {threads.length===0?<p>No conversations yet. Open Browse and select Contact on an item to start one.</p>:
+        threads.map((t,i)=><button type="button" key={`${t.item_id}-${t.other_user_id}-${i}`}
+          onClick={()=>openThread(t)}
+          style={{display:'block',width:'100%',textAlign:'left',padding:'15px',margin:'5px 0',border:'1px solid #e0e8ee',borderRadius:'9px',background:'#f7fafc',color:'#19334a'}}>
+          <b>{t.title}</b>
+          <p style={{margin:'7px 0 3px'}}>Conversation with {t.other_name}</p>
+          <small>{t.last_message||'No messages'}</small>
+        </button>)}
+    </section>:
+    <section className="report" style={{maxWidth:'850px',width:'100%'}}>
+      <button type="button" onClick={()=>{A(null);G([]);loadThreads()}}
+        style={{justifySelf:'start',border:0,background:'none',color:'#176ba7',fontWeight:700,cursor:'pointer'}}>← All conversations</button>
+      <h3>Item: {active.title}</h3>
+      <p>Conversation with {active.other_name||'Other student'}</p>
+      {msgs.length===0&&<p>No messages yet. Start the conversation below.</p>}
+      {msgs.map((m,i)=><div className="bubble" key={m.id||i}>
+        <b>{m.sender_id===sess.user.id?'You':m.sender_name||active.other_name||'Other student'}</b>
+        <p>{m.body}</p>
+        <small>{new Date(m.created_at).toLocaleString()}</small>
+      </div>)}
       <form onSubmit={send} className="toolbar">
         <input value={msg} onChange={e=>Z(e.target.value)} placeholder="Write a message…"/>
         <button className="primary">Send</button>
       </form>
-    }
-  </section>
+    </section>
+  }
 </>}
 </main><footer>SmartFind BMSCE · Built for a more connected campus.</footer>
 {active&&page!=='inbox'&&<div className="shade" onClick={()=>A(null)}><section className="modal" onClick={e=>e.stopPropagation()}><button className="close" onClick={()=>A(null)}>×</button>{active.image_url&&<img src={active.image_url}/>}<label>{active.item_type} · {active.status}</label><h2>{active.title}</h2><p>{active.description}</p><p><MapPin size={15}/> {active.location}　<CalendarDays size={15}/> {date(active.item_date)}</p><p>{active.category}</p>{active.user_id===sess.user.id?<button className="primary" onClick={()=>status(active)}>{active.status==='returned'?'Reopen report':'Mark as returned'}</button>:<button className="primary" onClick={()=>contact(active)}><MessageCircle size={16}/> Contact reporter</button>}<h3><Sparkles size={16}/> Suggested matches</h3>{matches(items,active).map(m=><p>{m.item.title} — {m.score}% text similarity</p>)}</section></div>}</div>}
